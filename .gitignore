@@ -1,0 +1,10 @@
+# Build artifacts
+__pycache__/
+build/
+dist/
+.venv/
+.venv-build/
+
+# Personal state — bookmarks contain saved host info; keep out of any remote
+bookmarks.json
+settings.json

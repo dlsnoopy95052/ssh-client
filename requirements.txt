@@ -1,0 +1,4 @@
+paramiko>=3.0
+pyte>=0.8
+customtkinter>=5.2
+pywinpty>=2.0; platform_system == "Windows"

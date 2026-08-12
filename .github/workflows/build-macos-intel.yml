@@ -1,0 +1,35 @@
+name: Build macOS Intel binary
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    # Intel (x86_64) runner — free tier, available until Aug 2027.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build .app
+        run: pyinstaller --noconfirm SSH_Client_mac.spec
+
+      # Zip with ditto to preserve the bundle's symlinks and exec permissions;
+      # upload-artifact alone would strip them.
+      - name: Zip app bundle
+        run: ditto -c -k --keepParent dist/SSH_Client.app dist/SSH_Client-macos-x86_64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSH_Client-macos-x86_64
+          path: dist/SSH_Client-macos-x86_64.zip
