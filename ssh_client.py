@@ -433,8 +433,13 @@ class _TerminalCanvas(tk.Frame):
 
     def _calibrate_fonts(self, size: int, family: str = "Consolas"):
         import tkinter.font as tkfont
-        scaled_size = max(6, round(size * _win_scale()))
-        self._f_ascii = tkfont.Font(family=family, size=scaled_size)
+        # Negative Tk font sizes are pixel-based.  Point-based fonts are
+        # rescaled whenever Tk/customtkinter refreshes Windows DPI awareness,
+        # which can make an already-open terminal suddenly become larger.
+        # Convert the configured point-like size to pixels once.  The 96/72
+        # factor preserves the familiar Tk size at 100% display scaling.
+        scaled_size = max(6, round(size * _win_scale() * 96 / 72))
+        self._f_ascii = tkfont.Font(family=family, size=-scaled_size)
         self._cell_w  = self._f_ascii.measure("M")
         self._cell_h  = self._f_ascii.metrics("linespace")
         target = self._cell_w * 2
@@ -445,7 +450,7 @@ class _TerminalCanvas(tk.Frame):
                 continue
             prev = None
             for s in range(6, 72):
-                f = tkfont.Font(family=family, size=s)
+                f = tkfont.Font(family=family, size=-s)
                 w = f.measure("中")
                 if w >= target:
                     if prev is not None:
