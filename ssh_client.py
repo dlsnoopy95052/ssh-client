@@ -433,8 +433,13 @@ class _TerminalCanvas(tk.Frame):
 
     def _calibrate_fonts(self, size: int, family: str = "Consolas"):
         import tkinter.font as tkfont
-        scaled_size = max(6, round(size * _win_scale()))
-        self._f_ascii = tkfont.Font(family=family, size=scaled_size)
+        # Negative Tk font sizes are pixel-based.  Point-based fonts are
+        # rescaled whenever Tk/customtkinter refreshes Windows DPI awareness,
+        # which can make an already-open terminal suddenly become larger.
+        # Convert the configured point-like size to pixels once.  The 96/72
+        # factor preserves the familiar Tk size at 100% display scaling.
+        scaled_size = max(6, round(size * _win_scale() * 96 / 72))
+        self._f_ascii = tkfont.Font(family=family, size=-scaled_size)
         self._cell_w  = self._f_ascii.measure("M")
         self._cell_h  = self._f_ascii.metrics("linespace")
         target = self._cell_w * 2
@@ -445,7 +450,7 @@ class _TerminalCanvas(tk.Frame):
                 continue
             prev = None
             for s in range(6, 72):
-                f = tkfont.Font(family=family, size=s)
+                f = tkfont.Font(family=family, size=-s)
                 w = f.measure("中")
                 if w >= target:
                     if prev is not None:
@@ -500,6 +505,15 @@ SETTINGS_FILE  = os.path.join(_app_dir(), "settings.json")
 
 _DEFAULT_SETTINGS = {"font_size": 11, "font_family": "Consolas", "fg": "#ccffcc",
                      "bg": "#0c0c0c", "theme": "system", "wsl_distro": ""}
+_DISPLAY_SETTING_KEYS = ("font_size", "font_family", "fg", "bg")
+
+
+def _display_settings(settings: dict) -> dict:
+    """Return only the terminal appearance values stored with a bookmark."""
+    defaults = _DEFAULT_SETTINGS
+    if not isinstance(settings, dict):
+        settings = {}
+    return {key: settings.get(key, defaults[key]) for key in _DISPLAY_SETTING_KEYS}
 
 
 def _wsl_distros() -> list[str]:
@@ -1191,6 +1205,7 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.v_otp = tk.StringVar()
         self.v_key = tk.StringVar()
         self.v_distro = tk.StringVar()
+        self._display = _display_settings(_load_settings())
 
         ctk.CTkLabel(
             self, text="Saved sessions", text_color=UI_TEXT,
@@ -1251,6 +1266,20 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.editor_fields = ctk.CTkFrame(editor, fg_color="transparent")
         self.editor_fields.pack(fill=tk.X, padx=10, pady=4)
         self._build_editor()
+
+        display_row = ctk.CTkFrame(editor, fg_color="transparent")
+        display_row.pack(fill=tk.X, padx=10, pady=(4, 2))
+        ctk.CTkLabel(display_row, text="Display", width=80, anchor=tk.W).pack(side=tk.LEFT)
+        self._display_summary = ctk.CTkLabel(
+            display_row, text="", text_color=UI_TEXT_MUTED, anchor=tk.W,
+        )
+        self._display_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ctk.CTkButton(
+            display_row, text="Customize...", width=105,
+            command=self._edit_display_settings,
+            fg_color=UI_SURFACE_RAISED, hover_color=UI_BORDER, text_color=UI_TEXT,
+        ).pack(side=tk.RIGHT)
+        self._update_display_summary()
 
         save_row = ctk.CTkFrame(editor, fg_color="transparent")
         save_row.pack(padx=10, pady=(4, 10), fill=tk.X)
@@ -1359,6 +1388,8 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.v_otp.set(bm.get("otp", ""))
         self.v_key.set(bm.get("key", ""))
         self.v_distro.set(bm.get("distro", ""))
+        self._display = _display_settings(bm.get("display", _load_settings()))
+        self._update_display_summary()
         self._build_editor()
 
     def _delete(self):
@@ -1398,21 +1429,40 @@ class _BookmarkDialog(ctk.CTkToplevel):
             if not distro or distro == "No WSL distro":
                 messagebox.showwarning("Bookmarks", "Select a WSL distribution.", parent=self)
                 return None
-            return {"type": "wsl", "distro": distro}
+            session = {"type": "wsl", "distro": distro}
         elif kind == "SSH":
             if not self.v_host.get().strip() or not self.v_user.get().strip():
                 messagebox.showwarning("Bookmarks", "Host and user are required.", parent=self)
                 return None
-            return {
+            session = {
                 "type": "ssh", "host": self.v_host.get().strip(),
                 "port": self.v_port.get().strip() or "22",
                 "user": self.v_user.get().strip(), "password": self.v_pass.get(),
                 "otp": self.v_otp.get().strip(), "key": self.v_key.get().strip(),
             }
         elif kind == "Windows Prompt":
-            return {"type": "cmd"}
+            session = {"type": "cmd"}
         else:
-            return {"type": "powershell"}
+            session = {"type": "powershell"}
+        session["display"] = dict(self._display)
+        return session
+
+    def _edit_display_settings(self):
+        def on_apply(settings: dict):
+            self._display = _display_settings(settings)
+            self._update_display_summary()
+
+        _SettingsDialog(self, self._display, on_apply=on_apply, include_theme=False)
+        if self.winfo_exists():
+            self.grab_set()
+
+    def _update_display_summary(self):
+        if not hasattr(self, "_display_summary"):
+            return
+        self._display_summary.configure(
+            text=(f"{self._display['font_family']} {self._display['font_size']}  "
+                  f"{self._display['fg']} / {self._display['bg']}")
+        )
 
     def _create_session(self):
         session = self._session_from_editor()
@@ -1432,6 +1482,8 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.v_pass.set("")
         self.v_otp.set("")
         self.v_key.set("")
+        self._display = _display_settings(_load_settings())
+        self._update_display_summary()
 
 
 class _SettingsDialog(ctk.CTkToplevel):
@@ -1446,7 +1498,7 @@ class _SettingsDialog(ctk.CTkToplevel):
         ("Blue",      "#79c0ff", "#0d1117"),
     ]
 
-    def __init__(self, parent, settings: dict, on_apply):
+    def __init__(self, parent, settings: dict, on_apply, include_theme=True):
         super().__init__(parent)
         self.title("Display Settings")
         self.resizable(True, True)
@@ -1468,7 +1520,9 @@ class _SettingsDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(UI_FONT, 16, weight="bold"),
         ).pack(padx=20, pady=(18, 2), anchor=tk.W)
         ctk.CTkLabel(
-            self, text="Tune the app chrome and terminal for comfortable reading.",
+            self, text=("Tune the app chrome and terminal for comfortable reading."
+                       if include_theme else
+                       "Choose the terminal appearance for this bookmarked session."),
             text_color=UI_TEXT_MUTED, font=ctk.CTkFont(UI_FONT, 11),
         ).pack(padx=20, pady=(0, 8), anchor=tk.W)
 
@@ -1521,17 +1575,18 @@ class _SettingsDialog(ctk.CTkToplevel):
         ).pack(side=tk.LEFT, padx=(8, 0))
 
         # ── app theme ──────────────────────────────────────────────────
-        tf = ctk.CTkFrame(self, fg_color="transparent")
-        tf.pack(padx=16, pady=(0, 8), fill=tk.X)
-        ctk.CTkLabel(
-            tf, text="App theme:", text_color=("#0b5394", "#9cdcfe"),
-            font=ctk.CTkFont("Segoe UI", 11), width=110, anchor="w",
-        ).pack(side=tk.LEFT)
-        ctk.CTkSegmentedButton(
-            tf, values=["Dark", "Light", "System"],
-            variable=self._v_theme, width=210,
-            font=ctk.CTkFont("Segoe UI", 11),
-        ).pack(side=tk.LEFT, padx=(8, 0))
+        if include_theme:
+            tf = ctk.CTkFrame(self, fg_color="transparent")
+            tf.pack(padx=16, pady=(0, 8), fill=tk.X)
+            ctk.CTkLabel(
+                tf, text="App theme:", text_color=("#0b5394", "#9cdcfe"),
+                font=ctk.CTkFont("Segoe UI", 11), width=110, anchor="w",
+            ).pack(side=tk.LEFT)
+            ctk.CTkSegmentedButton(
+                tf, values=["Dark", "Light", "System"],
+                variable=self._v_theme, width=210,
+                font=ctk.CTkFont("Segoe UI", 11),
+            ).pack(side=tk.LEFT, padx=(8, 0))
 
         # ── colour rows ────────────────────────────────────────────────
         self._colour_row("Text color:", self._v_fg)
@@ -1895,10 +1950,15 @@ class LocalShellConnection(WSLConnection):
 
 
 class SSHApp:
-    def __init__(self, root: ctk.CTk, parent=None, title_callback=None):
+    def __init__(self, root: ctk.CTk, parent=None, title_callback=None,
+                 session_launcher=None, connection_state_callback=None,
+                 activation_callback=None):
         self.root = root
         self.parent = parent or root
         self._title_callback = title_callback
+        self._session_launcher = session_launcher
+        self._connection_state_callback = connection_state_callback
+        self._activation_callback = activation_callback
         self._window_title = "Simple SSH Client"
 
         self.ssh = SSHConnection()
@@ -1915,9 +1975,13 @@ class SSHApp:
         self._zmodem_active = False
         self._connection_mode = "ssh"
         self._closed = False
+        self._resize_after_id = None
+        self._resize_verify_id = None
+        self._last_pty_size = None
         self._applied_theme = self._settings.get("theme", "system")
 
         self._build_ui()
+        self.parent.bind("<Configure>", self._schedule_pty_resize, add="+")
         s = self._settings
         self._term_widget.update_appearance(s["font_size"], s["fg"], s["bg"], s.get("font_family", "Consolas"))
         self._poll_output()
@@ -1933,42 +1997,11 @@ class SSHApp:
         self.v_key = tk.StringVar()
         self.v_wsl_distro = tk.StringVar()
 
-        bar = ctk.CTkFrame(self.parent, fg_color=UI_SURFACE, corner_radius=0)
-        bar.pack(fill=tk.X)
-        self.session_bar = bar
-
-        inner = ctk.CTkFrame(bar, fg_color="transparent")
-        inner.pack(fill=tk.X, padx=12, pady=8)
-
-        col = 0
-        ctk.CTkButton(
-            inner, text="Bookmarks", width=112, height=36,
-            fg_color=UI_SURFACE_RAISED, hover_color=UI_BORDER, text_color=UI_TEXT,
-            font=ctk.CTkFont(UI_FONT, 12),
-            command=self._open_bookmarks,
-        ).grid(row=0, column=col, padx=(0, 6))
-        col += 1
-
-        self.btn_connect = ctk.CTkButton(
-            inner, text="Disconnect", width=108, height=36, state="disabled",
-            fg_color=UI_SURFACE_RAISED, hover_color=UI_DANGER,
-            text_color=UI_TEXT, font=ctk.CTkFont(UI_FONT, 12),
-            command=self._do_disconnect,
-        )
-        self.btn_connect.grid(row=0, column=col, padx=(0, 6))
-        col += 1
-
-        ctk.CTkButton(
-            inner, text="Settings", width=100, height=36,
-            fg_color="transparent", hover_color=UI_SURFACE_RAISED,
-            text_color=UI_TEXT_MUTED, font=ctk.CTkFont(UI_FONT, 12),
-            command=self._open_settings,
-        ).grid(row=0, column=col, padx=(0, 8))
-
         self._term_widget = _TerminalCanvas(self.parent)
         self._term_widget.pack(fill=tk.BOTH, expand=True, padx=6, pady=(6, 0))
 
         self.terminal = self._term_widget.canvas
+        self.terminal.bind("<FocusIn>", self._terminal_activated, add="+")
 
         self.terminal.bind("<Key>",      self._terminal_key)
         for _k in ("<Up>", "<Down>", "<Left>", "<Right>",
@@ -1998,6 +2031,10 @@ class SSHApp:
         )
         self.status_label.pack(fill=tk.X, side=tk.BOTTOM)
 
+    def _terminal_activated(self, _event=None):
+        if self._activation_callback:
+            self._activation_callback(self)
+
     # ---------------------------------------------------------- connection --
 
     def _toggle_connect(self):
@@ -2012,6 +2049,10 @@ class SSHApp:
         else:
             self._do_connect_wsl()
 
+    def _set_disconnect_enabled(self, enabled: bool):
+        if self._connection_state_callback:
+            self._connection_state_callback(self, enabled)
+
     def _on_wsl_distro_selected(self, distro: str):
         if distro and distro != "No WSL distro":
             self._settings["wsl_distro"] = distro
@@ -2023,9 +2064,49 @@ class SSHApp:
         ch = self._term_widget._cell_h
         px_w = self._term_widget.canvas.winfo_width()
         px_h = self._term_widget.canvas.winfo_height()
-        cols = max(80, px_w // cw) if px_w > 0 and cw > 0 else TERM_COLS
-        rows = max(24, px_h // ch) if px_h > 0 and ch > 0 else TERM_ROWS
+        cols = max(20, px_w // cw) if px_w > 0 and cw > 0 else TERM_COLS
+        rows = max(6, px_h // ch) if px_h > 0 and ch > 0 else TERM_ROWS
         return cols, rows
+
+    def _resize_screen(self, rows: int, cols: int):
+        """Resize pyte and keep its cursor inside the new viewport."""
+        self.pyte_screen.resize(rows, cols)
+        # pyte 0.8.x clips columns during resize but does not clamp cursor.x.
+        # Echo then renders beyond the right edge until the shell sends CR/LF.
+        self.pyte_screen.ensure_hbounds()
+        self.pyte_screen.ensure_vbounds()
+
+    def _schedule_pty_resize(self, _event=None):
+        if self._closed:
+            return
+        if self._resize_after_id is not None:
+            self.root.after_cancel(self._resize_after_id)
+        self._resize_after_id = self.root.after(120, self._resize_pty)
+        if self._resize_verify_id is not None:
+            self.root.after_cancel(self._resize_verify_id)
+        self._resize_verify_id = self.root.after(320, self._verify_pty_resize)
+
+    def _verify_pty_resize(self):
+        self._resize_verify_id = None
+        self._resize_pty()
+
+    def _resize_pty(self):
+        self._resize_after_id = None
+        if self._closed or not self.ssh.connected:
+            return
+        cols, rows = self._pty_size()
+        if self._last_pty_size == (cols, rows):
+            return
+        channel = getattr(self.ssh, "channel", None)
+        if channel is not None and hasattr(channel, "resize_pty"):
+            try:
+                channel.resize_pty(width=cols, height=rows)
+            except (OSError, EOFError):
+                pass
+        self._last_pty_size = (cols, rows)
+        if (self.pyte_screen.columns, self.pyte_screen.lines) != (cols, rows):
+            self._resize_screen(rows, cols)
+        self._render_screen(force_follow=True)
 
     def _do_connect(self):
         self._connection_mode = "ssh"
@@ -2046,10 +2127,11 @@ class SSHApp:
 
         pty_cols, pty_rows = self._pty_size()
         if (self.pyte_screen.columns, self.pyte_screen.lines) != (pty_cols, pty_rows):
-            self.pyte_screen.resize(pty_rows, pty_cols)
+            self._resize_screen(pty_rows, pty_cols)
+        self._last_pty_size = (pty_cols, pty_rows)
 
         self.v_status.set(f"  ◌  Connecting to {host}:{port} …")
-        self.btn_connect.configure(state="disabled")
+        self._set_disconnect_enabled(False)
 
         def worker():
             try:
@@ -2088,14 +2170,12 @@ class SSHApp:
         self._remote_path = ""
         self._osc_scan_buffer = ""
         self._update_window_title()
-        self.btn_connect.configure(
-            text="Disconnect", state="normal",
-            fg_color=UI_SURFACE_RAISED, hover_color=UI_DANGER,
-        )
+        self._set_disconnect_enabled(True)
         self._term_widget.focus_set()
         self._set_input_hint("terminal")
         self._write(f"\r\n[Connected to {host}]\r\n")
         threading.Thread(target=self._read_loop, daemon=True).start()
+        self._schedule_pty_resize()
 
     def _do_connect_wsl(self):
         if self.ssh.connected:
@@ -2108,9 +2188,10 @@ class SSHApp:
         _save_settings(self._settings)
         pty_cols, pty_rows = self._pty_size()
         if (self.pyte_screen.columns, self.pyte_screen.lines) != (pty_cols, pty_rows):
-            self.pyte_screen.resize(pty_rows, pty_cols)
+            self._resize_screen(pty_rows, pty_cols)
+        self._last_pty_size = (pty_cols, pty_rows)
         self.v_status.set("  ◌  Starting Local WSL …")
-        self.btn_connect.configure(state="disabled")
+        self._set_disconnect_enabled(False)
         self._connection_mode = "wsl"
         self.ssh = WSLConnection()
 
@@ -2125,10 +2206,8 @@ class SSHApp:
 
     def _on_connected_wsl(self):
         threading.Thread(target=self._read_loop, daemon=True).start()
-        self.btn_connect.configure(
-            text="Disconnect", state="normal",
-            fg_color=UI_SURFACE_RAISED, hover_color=UI_DANGER,
-        )
+        self._schedule_pty_resize()
+        self._set_disconnect_enabled(True)
         distro = self.v_wsl_distro.get().strip()
         self._remote_user = distro
         self._remote_host = ""
@@ -2142,9 +2221,10 @@ class SSHApp:
         label = "Windows Prompt" if shell_kind == "cmd" else "PowerShell"
         pty_cols, pty_rows = self._pty_size()
         if (self.pyte_screen.columns, self.pyte_screen.lines) != (pty_cols, pty_rows):
-            self.pyte_screen.resize(pty_rows, pty_cols)
+            self._resize_screen(pty_rows, pty_cols)
+        self._last_pty_size = (pty_cols, pty_rows)
         self.v_status.set(f"  ◌  Starting {label} …")
-        self.btn_connect.configure(state="disabled")
+        self._set_disconnect_enabled(False)
         self._connection_mode = shell_kind
         self.ssh = LocalShellConnection()
 
@@ -2163,10 +2243,8 @@ class SSHApp:
         # not the real shell cursor, and makes the first command render at the
         # wrong location until the first newline resynchronises both sides.
         threading.Thread(target=self._read_loop, daemon=True).start()
-        self.btn_connect.configure(
-            text="Disconnect", state="normal",
-            fg_color=UI_SURFACE_RAISED, hover_color=UI_DANGER,
-        )
+        self._schedule_pty_resize()
+        self._set_disconnect_enabled(True)
         self._remote_user = label
         self._remote_host = ""
         self._remote_path = ""
@@ -2176,7 +2254,8 @@ class SSHApp:
         self.v_status.set(f"  ●  {label}  │  Terminal ready")
 
     def _on_error(self, msg: str):
-        self.btn_connect.configure(state="disabled")
+        self._last_pty_size = None
+        self._set_disconnect_enabled(False)
         self.v_status.set("  !  Connection failed")
         messagebox.showerror("Connection failed", msg)
 
@@ -2189,10 +2268,8 @@ class SSHApp:
         elif self._connection_mode == "wsl":
             host = self.v_wsl_distro.get().strip() or "Local WSL"
         self.ssh.disconnect()
-        self.btn_connect.configure(
-            text="Disconnect", fg_color=UI_SURFACE_RAISED, hover_color=UI_DANGER,
-        )
-        self.btn_connect.configure(state="disabled")
+        self._last_pty_size = None
+        self._set_disconnect_enabled(False)
         self.v_status.set("  ○  Not connected")
         self._remote_user = ""
         self._remote_host = ""
@@ -2208,30 +2285,50 @@ class SSHApp:
 
     def _open_bookmarks(self):
         def on_load(bm: dict):
-            if self.ssh.connected:
-                if not messagebox.askyesno(
-                        "Open session", "Disconnect the current session and open this bookmark?",
-                        parent=self.root):
-                    return
-                self._do_disconnect()
-
-            kind = bm.get("type", "ssh").lower()
-            if kind == "wsl":
-                self.v_wsl_distro.set(bm.get("distro", ""))
-                self._do_connect_wsl()
+            if self._session_launcher is not None:
+                self._session_launcher(bm)
                 return
-            if kind in ("cmd", "powershell"):
-                self._do_connect_local(kind)
-                return
-            self.v_host.set(bm.get("host", ""))
-            self.v_port.set(bm.get("port", "22"))
-            self.v_user.set(bm.get("user", ""))
-            self.v_pass.set(bm.get("password", ""))
-            self.v_otp.set(bm.get("otp", ""))
-            self.v_key.set(bm.get("key", ""))
-            self._do_connect()
+            self._connect_bookmark(bm)
 
         _BookmarkDialog(self.root, on_load)
+
+    def _connect_bookmark(self, bm: dict):
+        """Load and connect a bookmark in this session."""
+        if self.ssh.connected:
+            if not messagebox.askyesno(
+                    "Open session", "Disconnect the current session and open this bookmark?",
+                    parent=self.root):
+                return
+            self._do_disconnect()
+
+        display = bm.get("display")
+        if isinstance(display, dict):
+            self._apply_session_display(display)
+
+        kind = bm.get("type", "ssh").lower()
+        if kind == "wsl":
+            self.v_wsl_distro.set(bm.get("distro", ""))
+            self._do_connect_wsl()
+            return
+        if kind in ("cmd", "powershell"):
+            self._do_connect_local(kind)
+            return
+        self.v_host.set(bm.get("host", ""))
+        self.v_port.set(bm.get("port", "22"))
+        self.v_user.set(bm.get("user", ""))
+        self.v_pass.set(bm.get("password", ""))
+        self.v_otp.set(bm.get("otp", ""))
+        self.v_key.set(bm.get("key", ""))
+        self._do_connect()
+
+    def _apply_session_display(self, display: dict):
+        """Apply bookmark-specific terminal styling without changing global defaults."""
+        self._settings.update(_display_settings(display))
+        self._term_widget.update_appearance(
+            self._settings["font_size"], self._settings["fg"], self._settings["bg"],
+            self._settings["font_family"],
+        )
+        self._render_screen()
 
     # ------------------------------------------------------- settings --------
 
@@ -2509,6 +2606,12 @@ class SSHApp:
     def close(self):
         """Stop this tab's connection and polling before its widgets are removed."""
         self._closed = True
+        if self._resize_after_id is not None:
+            self.root.after_cancel(self._resize_after_id)
+            self._resize_after_id = None
+        if self._resize_verify_id is not None:
+            self.root.after_cancel(self._resize_verify_id)
+            self._resize_verify_id = None
         if self.ssh.connected:
             self.ssh.disconnect()
 
@@ -2568,10 +2671,10 @@ class SSHApp:
         self.pyte_stream.feed(text)
         self._render_screen()
 
-    def _render_screen(self):
+    def _render_screen(self, force_follow=False):
         screen   = self.pyte_screen
         hist_len = len(screen.history.top)
-        follow_output = self._term_widget.is_following_output()
+        follow_output = force_follow or self._term_widget.is_following_output()
         self._term_widget.set_screen(
             screen, hist_len,
             screen.cursor.x,
@@ -2603,6 +2706,10 @@ class TabbedSSHApp:
         self.sessions = {}
         self.tab_buttons = {}
         self.tab_colors = {}
+        self.tab_order = []
+        self._dividers = []
+        self._split_x = 0.5
+        self._split_y = 0.5
         self._counter = 0
         dark = ctk.get_appearance_mode() == "Dark"
         self._tab_bar_bg = "#181a1f" if dark else "#f4f6f8"
@@ -2610,62 +2717,161 @@ class TabbedSSHApp:
         self._tab_hover = "#2a2e36" if dark else "#eef1f4"
         self._tab_text = "#f1f3f5" if dark else "#20242a"
         self._tab_muted = "#a8afba" if dark else "#657080"
+        import tkinter.font as _tkfont
+        self._tab_title_font = _tkfont.Font(family=UI_FONT, size=14)
         self.tabs_bar = tk.Frame(
-            root, height=46, bg=self._tab_bar_bg, bd=0, highlightthickness=0
+            root, height=58, bg=self._tab_bar_bg, bd=0, highlightthickness=0
         )
         self.tabs_bar.pack(fill=tk.X, padx=0, pady=0)
         self.tabs_bar.pack_propagate(False)
-        plus = tk.Canvas(self.tabs_bar, width=42, height=42, bg=self._tab_bar_bg,
+        plus = tk.Canvas(self.tabs_bar, width=50, height=52, bg=self._tab_bar_bg,
                          highlightthickness=0, bd=0, cursor="hand2")
-        plus.create_text(21, 22, text="+", fill=self._tab_muted,
-                         font=(UI_FONT, 19))
-        plus.bind("<Button-1>", lambda _event: self.new_tab())
-        plus.pack(side=tk.LEFT, padx=(7, 3), pady=(4, 0))
+        plus.create_text(25, 27, text="+", fill=self._tab_text,
+                         font=(UI_FONT, 27, "bold"))
+        plus.bind("<Button-1>", lambda _event: self._open_bookmarks())
+        plus.pack(side=tk.LEFT, padx=(7, 3), pady=(3, 0))
+
+        self._layout_mode = tk.StringVar(value="1")
+        layout_menu = tk.OptionMenu(
+            self.tabs_bar, self._layout_mode,
+            "1", "2 Side", "2 Stack", "3", "4",
+            command=lambda _value: self._layout_sessions(),
+        )
+        layout_menu.configure(
+            width=8, bg=self._tab_bg, fg=self._tab_text,
+            activebackground=self._tab_hover, activeforeground=self._tab_text,
+            highlightthickness=0, bd=0, font=(UI_FONT, 12),
+        )
+        layout_menu["menu"].configure(
+            bg=self._tab_bg, fg=self._tab_text,
+            activebackground=UI_PRIMARY, activeforeground="#ffffff",
+            font=(UI_FONT, 12),
+        )
+        layout_menu.pack(side=tk.RIGHT, padx=(6, 12), pady=(8, 5))
+        tk.Label(
+            self.tabs_bar, text="View", bg=self._tab_bar_bg, fg=self._tab_muted,
+            font=(UI_FONT, 12, "bold"),
+        ).pack(side=tk.RIGHT, pady=(8, 5))
+
+        self.btn_settings = ctk.CTkButton(
+            self.tabs_bar, text="Settings", width=92, height=36,
+            fg_color="transparent", hover_color=UI_SURFACE_RAISED,
+            text_color=UI_TEXT_MUTED, font=ctk.CTkFont(UI_FONT, 12),
+            command=self._open_global_settings,
+        )
+        self.btn_settings.pack(side=tk.RIGHT, padx=(3, 5), pady=(8, 5))
+        self.btn_disconnect = ctk.CTkButton(
+            self.tabs_bar, text="Disconnect", width=104, height=36, state="disabled",
+            fg_color=UI_SURFACE_RAISED, hover_color=UI_DANGER,
+            text_color=UI_TEXT, font=ctk.CTkFont(UI_FONT, 12),
+            command=self._disconnect_selected,
+        )
+        self.btn_disconnect.pack(side=tk.RIGHT, padx=3, pady=(8, 5))
+        self.btn_bookmarks = ctk.CTkButton(
+            self.tabs_bar, text="Bookmarks", width=104, height=36,
+            fg_color=UI_SURFACE_RAISED, hover_color=UI_BORDER,
+            text_color=UI_TEXT, font=ctk.CTkFont(UI_FONT, 12),
+            command=self._open_bookmarks,
+        )
+        self.btn_bookmarks.pack(side=tk.RIGHT, padx=3, pady=(8, 5))
 
         # A plain frame stack is intentional: ttk.Notebook reserves internal
         # border/tab space even when its native tabs are hidden.  Directly
         # stacking the active session below tabs_bar guarantees a zero-pixel gap.
         self.content_host = tk.Frame(root, bg=self._tab_bar_bg, bd=0, highlightthickness=0)
         self.content_host.pack(fill=tk.BOTH, expand=True, padx=0, pady=0)
+        self.empty_label = tk.Label(
+            self.content_host,
+            text="No sessions open\nUse Bookmarks or + to launch a session",
+            bg=self._tab_bar_bg, fg=self._tab_muted, font=(UI_FONT, 16),
+            justify=tk.CENTER,
+        )
+        self.empty_label.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
         self.selected_tab_id = None
-        root.bind("<Control-t>", lambda _e: self.new_tab())
+        root.bind("<Control-t>", lambda _e: self._open_bookmarks())
         root.bind("<Control-w>", lambda _e: self.close_current_tab())
         root.protocol("WM_DELETE_WINDOW", self.close_all)
-        self.new_tab()
 
-    def new_tab(self):
+    def new_tab(self, bookmark=None):
+        self.empty_label.place_forget()
         self._counter += 1
         frame = tk.Frame(self.content_host, bg=self._tab_bar_bg, bd=0, highlightthickness=0)
-        app = SSHApp(self.root, parent=frame, title_callback=self._session_title_changed)
+        app = SSHApp(
+            self.root, parent=frame,
+            title_callback=self._session_title_changed,
+            session_launcher=self.new_tab,
+            connection_state_callback=self._connection_state_changed,
+            activation_callback=self._session_activated,
+        )
         tab_id = str(frame)
         self.sessions[tab_id] = app
+        self.tab_order.append(tab_id)
         # Keep the colour attached to the session for its whole lifetime.  The
         # counter intentionally does not rewind when tabs close, so new tabs do
         # not unexpectedly copy the colour of a nearby existing session.
         self.tab_colors[tab_id] = self._TAB_ACCENTS[
             (self._counter - 1) % len(self._TAB_ACCENTS)
         ]
-        tab = tk.Canvas(self.tabs_bar, width=190, height=42, bg=self._tab_bar_bg,
+        tab = tk.Canvas(self.tabs_bar, width=200, height=52, bg=self._tab_bar_bg,
                         highlightthickness=0, bd=0, cursor="hand2")
-        tab.pack(side=tk.LEFT, padx=(3, 0), pady=(4, 0))
-        tab.create_rectangle(0, 4, 190, 42, fill=self._tab_bg,
+        tab.pack(side=tk.LEFT, padx=(3, 0), pady=(3, 0))
+        tab.create_rectangle(0, 4, 200, 52, fill=self._tab_bg,
                              outline="", tags="tab_bg")
-        tab.create_rectangle(0, 39, 190, 42, fill=self._tab_bg,
+        tab.create_rectangle(0, 48, 200, 52, fill=self._tab_bg,
                              outline="", tags="active_line")
-        tab.create_oval(12, 18, 20, 26, fill=self._tab_muted,
+        tab.create_oval(13, 22, 23, 32, fill=self._tab_muted,
                         outline="", tags="active_dot")
-        tab.create_text(30, 22, text=f"Session {self._counter}", fill=self._tab_text,
-                        anchor=tk.W, font=(UI_FONT, 13), tags="title")
-        tab.create_text(170, 22, text="×", fill=self._tab_muted,
-                        font=(UI_FONT, 15), tags="close")
+        tab.create_text(34, 27, text=f"Session {self._counter}", fill=self._tab_text,
+                        anchor=tk.W, font=self._tab_title_font, tags="title")
+        tab.create_text(178, 27, text="×", fill=self._tab_text,
+                        font=(UI_FONT, 21, "bold"), tags="close")
         tab.bind("<Button-1>", lambda event, tid=tab_id:
                  self.close_tab(tid) if event.x >= 150 else self.select_tab(tid))
         tab.bind("<Enter>", lambda _event, tid=tab_id: self._paint_tab(tid, True))
         tab.bind("<Leave>", lambda _event, tid=tab_id: self._paint_tab(tid))
+        tab.bind("<Button-3>", lambda event, tid=tab_id: self._show_tab_menu(event, tid))
         self.tab_buttons[tab_id] = tab
         self.select_tab(tab_id)
         app._term_widget.focus_set()
+        if bookmark is not None:
+            app._connect_bookmark(bookmark)
         return "break"
+
+    def _open_bookmarks(self):
+        _BookmarkDialog(self.root, self.new_tab)
+
+    def _selected_app(self):
+        return self.sessions.get(self.selected_tab_id)
+
+    def _disconnect_selected(self):
+        app = self._selected_app()
+        if app and app.ssh.connected:
+            app._do_disconnect()
+
+    def _open_global_settings(self):
+        app = self._selected_app()
+        if app:
+            app._open_settings()
+            return
+
+        settings = _load_settings()
+
+        def apply_without_session(updated):
+            updated["wsl_distro"] = settings.get("wsl_distro", "")
+            _save_settings(updated)
+            ctk.set_appearance_mode(updated.get("theme", "system"))
+            _set_titlebar_dark(self.root, ctk.get_appearance_mode() == "Dark")
+
+        _SettingsDialog(self.root, settings, on_apply=apply_without_session)
+
+    def _connection_state_changed(self, app, connected):
+        if app is self._selected_app():
+            self.btn_disconnect.configure(state="normal" if connected else "disabled")
+
+    def _session_activated(self, app):
+        tab_id = next((key for key, value in self.sessions.items() if value is app), None)
+        if tab_id and tab_id != self.selected_tab_id:
+            self.select_tab(tab_id)
 
     def _session_title_changed(self, app, title: str):
         tab_id = next((key for key, value in self.sessions.items() if value is app), None)
@@ -2673,8 +2879,11 @@ class TabbedSSHApp:
             return
         label = title.replace(" — Simple SSH Client", "").replace("Simple SSH Client", "")
         label = label.strip() or "Session"
-        if len(label) > 18:
-            label = label[:15] + "…"
+        max_title_width = 112
+        if self._tab_title_font.measure(label) > max_title_width:
+            while label and self._tab_title_font.measure(label + "…") > max_title_width:
+                label = label[:-1]
+            label = label.rstrip() + "…"
         try:
             button = self.tab_buttons.get(tab_id)
             if button:
@@ -2692,17 +2901,161 @@ class TabbedSSHApp:
         if app:
             self.root.title(app._window_title)
             app._term_widget.focus_set()
+            self.btn_disconnect.configure(
+                state="normal" if app.ssh.connected else "disabled"
+            )
+        else:
+            self.btn_disconnect.configure(state="disabled")
 
     def select_tab(self, tab_id):
         if tab_id not in self.sessions:
             return
-        for session_id, app in self.sessions.items():
-            if session_id == tab_id:
-                app.parent.pack(fill=tk.BOTH, expand=True, padx=0, pady=0)
-            else:
-                app.parent.pack_forget()
+        visible_count = self._requested_count()
+        if visible_count > 1 and tab_id not in self.tab_order[:visible_count]:
+            old_index = self.tab_order.index(tab_id)
+            target_index = min(visible_count - 1, len(self.tab_order) - 1)
+            self.tab_order[old_index], self.tab_order[target_index] = (
+                self.tab_order[target_index], self.tab_order[old_index]
+            )
+            self._repack_tabs()
         self.selected_tab_id = tab_id
+        self._layout_sessions()
         self._tab_changed()
+
+    def _requested_count(self):
+        mode = self._layout_mode.get()
+        return 2 if mode.startswith("2") else int(mode)
+
+    def _visible_tabs(self):
+        count = min(self._requested_count(), len(self.tab_order))
+        if count == 1 and self.selected_tab_id in self.sessions:
+            return [self.selected_tab_id]
+        return self.tab_order[:count]
+
+    def _layout_sessions(self):
+        count = min(self._requested_count(), len(self.tab_order))
+        if (count > 1 and self.selected_tab_id in self.sessions
+                and self.selected_tab_id not in self.tab_order[:count]):
+            selected_index = self.tab_order.index(self.selected_tab_id)
+            self.tab_order[selected_index], self.tab_order[count - 1] = (
+                self.tab_order[count - 1], self.tab_order[selected_index]
+            )
+            self._repack_tabs()
+        for app in self.sessions.values():
+            app.parent.pack_forget()
+            app.parent.place_forget()
+        for divider in self._dividers:
+            divider.destroy()
+        self._dividers.clear()
+
+        visible = self._visible_tabs()
+        if not visible:
+            return
+        self._position_sessions(visible)
+        mode = self._effective_layout(len(visible))
+        if mode in ("2 Side", "3", "4"):
+            self._make_divider("x")
+        if mode in ("2 Stack", "3", "4"):
+            self._make_divider("y", right_only=(mode == "3"))
+
+    def _effective_layout(self, count):
+        if count <= 1:
+            return "1"
+        requested = self._layout_mode.get()
+        if count == 2:
+            return "2 Stack" if requested == "2 Stack" else "2 Side"
+        if count == 3:
+            return "3"
+        return "4"
+
+    def _position_sessions(self, visible=None):
+        visible = visible or self._visible_tabs()
+        mode = self._effective_layout(len(visible))
+        x, y, gap = self._split_x, self._split_y, 3
+
+        def place(index, **kwargs):
+            if index < len(visible):
+                self.sessions[visible[index]].parent.place(**kwargs)
+
+        if mode == "1":
+            place(0, x=0, y=0, relwidth=1, relheight=1)
+        elif mode == "2 Side":
+            place(0, x=0, y=0, relwidth=x, width=-gap, relheight=1)
+            place(1, relx=x, x=gap, y=0, relwidth=1-x, width=-gap, relheight=1)
+        elif mode == "2 Stack":
+            place(0, x=0, y=0, relwidth=1, relheight=y, height=-gap)
+            place(1, x=0, rely=y, y=gap, relwidth=1, relheight=1-y, height=-gap)
+        elif mode == "3":
+            place(0, x=0, y=0, relwidth=x, width=-gap, relheight=1)
+            place(1, relx=x, x=gap, y=0, relwidth=1-x, width=-gap,
+                  relheight=y, height=-gap)
+            place(2, relx=x, x=gap, rely=y, y=gap, relwidth=1-x, width=-gap,
+                  relheight=1-y, height=-gap)
+        else:
+            place(0, x=0, y=0, relwidth=x, width=-gap, relheight=y, height=-gap)
+            place(1, relx=x, x=gap, y=0, relwidth=1-x, width=-gap,
+                  relheight=y, height=-gap)
+            place(2, x=0, rely=y, y=gap, relwidth=x, width=-gap,
+                  relheight=1-y, height=-gap)
+            place(3, relx=x, x=gap, rely=y, y=gap, relwidth=1-x, width=-gap,
+                  relheight=1-y, height=-gap)
+
+    def _make_divider(self, axis, right_only=False):
+        cursor = "sb_h_double_arrow" if axis == "x" else "sb_v_double_arrow"
+        divider = tk.Frame(self.content_host, bg=self._tab_muted, cursor=cursor)
+        if axis == "x":
+            divider.place(relx=self._split_x, x=-3, y=0, width=6, relheight=1)
+        elif right_only:
+            divider.place(relx=self._split_x, x=3, rely=self._split_y, y=-3,
+                          relwidth=1-self._split_x, width=-6, height=6)
+        else:
+            divider.place(x=0, rely=self._split_y, y=-3, relwidth=1, height=6)
+        divider.bind("<B1-Motion>", lambda event, a=axis: self._resize_layout(a, event))
+        divider._split_axis = axis
+        divider._right_only = right_only
+        divider.lift()
+        self._dividers.append(divider)
+
+    def _resize_layout(self, axis, event):
+        width = max(1, self.content_host.winfo_width())
+        height = max(1, self.content_host.winfo_height())
+        if axis == "x":
+            value = (event.x_root - self.content_host.winfo_rootx()) / width
+            self._split_x = min(0.8, max(0.2, value))
+        else:
+            value = (event.y_root - self.content_host.winfo_rooty()) / height
+            self._split_y = min(0.8, max(0.2, value))
+        self._position_sessions()
+        for divider in self._dividers:
+            if divider._split_axis == "x":
+                divider.place_configure(relx=self._split_x)
+            elif divider._right_only:
+                divider.place_configure(
+                    relx=self._split_x, rely=self._split_y,
+                    relwidth=1-self._split_x,
+                )
+            else:
+                divider.place_configure(rely=self._split_y)
+
+    def _show_tab_menu(self, event, tab_id):
+        menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(label="Move earlier", command=lambda: self._move_tab(tab_id, -1))
+        menu.add_command(label="Move later", command=lambda: self._move_tab(tab_id, 1))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _move_tab(self, tab_id, delta):
+        index = self.tab_order.index(tab_id)
+        target = min(len(self.tab_order) - 1, max(0, index + delta))
+        if target == index:
+            return
+        self.tab_order[index], self.tab_order[target] = self.tab_order[target], self.tab_order[index]
+        self._repack_tabs()
+        self._layout_sessions()
+
+    def _repack_tabs(self):
+        for tab_id in self.tab_order:
+            self.tab_buttons[tab_id].pack_forget()
+            self.tab_buttons[tab_id].pack(side=tk.LEFT, padx=(3, 0), pady=(3, 0))
 
     def _paint_tab(self, tab_id, hovered=False):
         tab = self.tab_buttons.get(tab_id)
@@ -2725,6 +3078,8 @@ class TabbedSSHApp:
         app = self.sessions.pop(tab_id, None)
         tab = self.tab_buttons.pop(tab_id, None)
         self.tab_colors.pop(tab_id, None)
+        if tab_id in self.tab_order:
+            self.tab_order.remove(tab_id)
         if tab:
             tab.destroy()
         if app:
@@ -2732,10 +3087,13 @@ class TabbedSSHApp:
             app.parent.destroy()
         if not self.sessions:
             self.selected_tab_id = None
-            self.root.destroy()
+            self.root.title("Simple SSH Client")
+            self.btn_disconnect.configure(state="disabled")
+            self.empty_label.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
         elif was_selected:
-            self.select_tab(next(iter(self.sessions)))
+            self.select_tab(self.tab_order[0])
         else:
+            self._layout_sessions()
             self._tab_changed()
         return "break"
 
@@ -2743,6 +3101,7 @@ class TabbedSSHApp:
         for app in list(self.sessions.values()):
             app.close()
         self.sessions.clear()
+        self.tab_order.clear()
         self.root.destroy()
 
 
