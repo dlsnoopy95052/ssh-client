@@ -500,6 +500,15 @@ SETTINGS_FILE  = os.path.join(_app_dir(), "settings.json")
 
 _DEFAULT_SETTINGS = {"font_size": 11, "font_family": "Consolas", "fg": "#ccffcc",
                      "bg": "#0c0c0c", "theme": "system", "wsl_distro": ""}
+_DISPLAY_SETTING_KEYS = ("font_size", "font_family", "fg", "bg")
+
+
+def _display_settings(settings: dict) -> dict:
+    """Return only the terminal appearance values stored with a bookmark."""
+    defaults = _DEFAULT_SETTINGS
+    if not isinstance(settings, dict):
+        settings = {}
+    return {key: settings.get(key, defaults[key]) for key in _DISPLAY_SETTING_KEYS}
 
 
 def _wsl_distros() -> list[str]:
@@ -1191,6 +1200,7 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.v_otp = tk.StringVar()
         self.v_key = tk.StringVar()
         self.v_distro = tk.StringVar()
+        self._display = _display_settings(_load_settings())
 
         ctk.CTkLabel(
             self, text="Saved sessions", text_color=UI_TEXT,
@@ -1251,6 +1261,20 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.editor_fields = ctk.CTkFrame(editor, fg_color="transparent")
         self.editor_fields.pack(fill=tk.X, padx=10, pady=4)
         self._build_editor()
+
+        display_row = ctk.CTkFrame(editor, fg_color="transparent")
+        display_row.pack(fill=tk.X, padx=10, pady=(4, 2))
+        ctk.CTkLabel(display_row, text="Display", width=80, anchor=tk.W).pack(side=tk.LEFT)
+        self._display_summary = ctk.CTkLabel(
+            display_row, text="", text_color=UI_TEXT_MUTED, anchor=tk.W,
+        )
+        self._display_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ctk.CTkButton(
+            display_row, text="Customize...", width=105,
+            command=self._edit_display_settings,
+            fg_color=UI_SURFACE_RAISED, hover_color=UI_BORDER, text_color=UI_TEXT,
+        ).pack(side=tk.RIGHT)
+        self._update_display_summary()
 
         save_row = ctk.CTkFrame(editor, fg_color="transparent")
         save_row.pack(padx=10, pady=(4, 10), fill=tk.X)
@@ -1359,6 +1383,8 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.v_otp.set(bm.get("otp", ""))
         self.v_key.set(bm.get("key", ""))
         self.v_distro.set(bm.get("distro", ""))
+        self._display = _display_settings(bm.get("display", _load_settings()))
+        self._update_display_summary()
         self._build_editor()
 
     def _delete(self):
@@ -1398,21 +1424,40 @@ class _BookmarkDialog(ctk.CTkToplevel):
             if not distro or distro == "No WSL distro":
                 messagebox.showwarning("Bookmarks", "Select a WSL distribution.", parent=self)
                 return None
-            return {"type": "wsl", "distro": distro}
+            session = {"type": "wsl", "distro": distro}
         elif kind == "SSH":
             if not self.v_host.get().strip() or not self.v_user.get().strip():
                 messagebox.showwarning("Bookmarks", "Host and user are required.", parent=self)
                 return None
-            return {
+            session = {
                 "type": "ssh", "host": self.v_host.get().strip(),
                 "port": self.v_port.get().strip() or "22",
                 "user": self.v_user.get().strip(), "password": self.v_pass.get(),
                 "otp": self.v_otp.get().strip(), "key": self.v_key.get().strip(),
             }
         elif kind == "Windows Prompt":
-            return {"type": "cmd"}
+            session = {"type": "cmd"}
         else:
-            return {"type": "powershell"}
+            session = {"type": "powershell"}
+        session["display"] = dict(self._display)
+        return session
+
+    def _edit_display_settings(self):
+        def on_apply(settings: dict):
+            self._display = _display_settings(settings)
+            self._update_display_summary()
+
+        _SettingsDialog(self, self._display, on_apply=on_apply, include_theme=False)
+        if self.winfo_exists():
+            self.grab_set()
+
+    def _update_display_summary(self):
+        if not hasattr(self, "_display_summary"):
+            return
+        self._display_summary.configure(
+            text=(f"{self._display['font_family']} {self._display['font_size']}  "
+                  f"{self._display['fg']} / {self._display['bg']}")
+        )
 
     def _create_session(self):
         session = self._session_from_editor()
@@ -1432,6 +1477,8 @@ class _BookmarkDialog(ctk.CTkToplevel):
         self.v_pass.set("")
         self.v_otp.set("")
         self.v_key.set("")
+        self._display = _display_settings(_load_settings())
+        self._update_display_summary()
 
 
 class _SettingsDialog(ctk.CTkToplevel):
@@ -1446,7 +1493,7 @@ class _SettingsDialog(ctk.CTkToplevel):
         ("Blue",      "#79c0ff", "#0d1117"),
     ]
 
-    def __init__(self, parent, settings: dict, on_apply):
+    def __init__(self, parent, settings: dict, on_apply, include_theme=True):
         super().__init__(parent)
         self.title("Display Settings")
         self.resizable(True, True)
@@ -1468,7 +1515,9 @@ class _SettingsDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(UI_FONT, 16, weight="bold"),
         ).pack(padx=20, pady=(18, 2), anchor=tk.W)
         ctk.CTkLabel(
-            self, text="Tune the app chrome and terminal for comfortable reading.",
+            self, text=("Tune the app chrome and terminal for comfortable reading."
+                       if include_theme else
+                       "Choose the terminal appearance for this bookmarked session."),
             text_color=UI_TEXT_MUTED, font=ctk.CTkFont(UI_FONT, 11),
         ).pack(padx=20, pady=(0, 8), anchor=tk.W)
 
@@ -1521,17 +1570,18 @@ class _SettingsDialog(ctk.CTkToplevel):
         ).pack(side=tk.LEFT, padx=(8, 0))
 
         # ── app theme ──────────────────────────────────────────────────
-        tf = ctk.CTkFrame(self, fg_color="transparent")
-        tf.pack(padx=16, pady=(0, 8), fill=tk.X)
-        ctk.CTkLabel(
-            tf, text="App theme:", text_color=("#0b5394", "#9cdcfe"),
-            font=ctk.CTkFont("Segoe UI", 11), width=110, anchor="w",
-        ).pack(side=tk.LEFT)
-        ctk.CTkSegmentedButton(
-            tf, values=["Dark", "Light", "System"],
-            variable=self._v_theme, width=210,
-            font=ctk.CTkFont("Segoe UI", 11),
-        ).pack(side=tk.LEFT, padx=(8, 0))
+        if include_theme:
+            tf = ctk.CTkFrame(self, fg_color="transparent")
+            tf.pack(padx=16, pady=(0, 8), fill=tk.X)
+            ctk.CTkLabel(
+                tf, text="App theme:", text_color=("#0b5394", "#9cdcfe"),
+                font=ctk.CTkFont("Segoe UI", 11), width=110, anchor="w",
+            ).pack(side=tk.LEFT)
+            ctk.CTkSegmentedButton(
+                tf, values=["Dark", "Light", "System"],
+                variable=self._v_theme, width=210,
+                font=ctk.CTkFont("Segoe UI", 11),
+            ).pack(side=tk.LEFT, padx=(8, 0))
 
         # ── colour rows ────────────────────────────────────────────────
         self._colour_row("Text color:", self._v_fg)
@@ -1895,10 +1945,12 @@ class LocalShellConnection(WSLConnection):
 
 
 class SSHApp:
-    def __init__(self, root: ctk.CTk, parent=None, title_callback=None):
+    def __init__(self, root: ctk.CTk, parent=None, title_callback=None,
+                 session_launcher=None):
         self.root = root
         self.parent = parent or root
         self._title_callback = title_callback
+        self._session_launcher = session_launcher
         self._window_title = "Simple SSH Client"
 
         self.ssh = SSHConnection()
@@ -2208,30 +2260,50 @@ class SSHApp:
 
     def _open_bookmarks(self):
         def on_load(bm: dict):
-            if self.ssh.connected:
-                if not messagebox.askyesno(
-                        "Open session", "Disconnect the current session and open this bookmark?",
-                        parent=self.root):
-                    return
-                self._do_disconnect()
-
-            kind = bm.get("type", "ssh").lower()
-            if kind == "wsl":
-                self.v_wsl_distro.set(bm.get("distro", ""))
-                self._do_connect_wsl()
+            if self._session_launcher is not None:
+                self._session_launcher(bm)
                 return
-            if kind in ("cmd", "powershell"):
-                self._do_connect_local(kind)
-                return
-            self.v_host.set(bm.get("host", ""))
-            self.v_port.set(bm.get("port", "22"))
-            self.v_user.set(bm.get("user", ""))
-            self.v_pass.set(bm.get("password", ""))
-            self.v_otp.set(bm.get("otp", ""))
-            self.v_key.set(bm.get("key", ""))
-            self._do_connect()
+            self._connect_bookmark(bm)
 
         _BookmarkDialog(self.root, on_load)
+
+    def _connect_bookmark(self, bm: dict):
+        """Load and connect a bookmark in this session."""
+        if self.ssh.connected:
+            if not messagebox.askyesno(
+                    "Open session", "Disconnect the current session and open this bookmark?",
+                    parent=self.root):
+                return
+            self._do_disconnect()
+
+        display = bm.get("display")
+        if isinstance(display, dict):
+            self._apply_session_display(display)
+
+        kind = bm.get("type", "ssh").lower()
+        if kind == "wsl":
+            self.v_wsl_distro.set(bm.get("distro", ""))
+            self._do_connect_wsl()
+            return
+        if kind in ("cmd", "powershell"):
+            self._do_connect_local(kind)
+            return
+        self.v_host.set(bm.get("host", ""))
+        self.v_port.set(bm.get("port", "22"))
+        self.v_user.set(bm.get("user", ""))
+        self.v_pass.set(bm.get("password", ""))
+        self.v_otp.set(bm.get("otp", ""))
+        self.v_key.set(bm.get("key", ""))
+        self._do_connect()
+
+    def _apply_session_display(self, display: dict):
+        """Apply bookmark-specific terminal styling without changing global defaults."""
+        self._settings.update(_display_settings(display))
+        self._term_widget.update_appearance(
+            self._settings["font_size"], self._settings["fg"], self._settings["bg"],
+            self._settings["font_family"],
+        )
+        self._render_screen()
 
     # ------------------------------------------------------- settings --------
 
@@ -2633,10 +2705,14 @@ class TabbedSSHApp:
         root.protocol("WM_DELETE_WINDOW", self.close_all)
         self.new_tab()
 
-    def new_tab(self):
+    def new_tab(self, bookmark=None):
         self._counter += 1
         frame = tk.Frame(self.content_host, bg=self._tab_bar_bg, bd=0, highlightthickness=0)
-        app = SSHApp(self.root, parent=frame, title_callback=self._session_title_changed)
+        app = SSHApp(
+            self.root, parent=frame,
+            title_callback=self._session_title_changed,
+            session_launcher=self.new_tab,
+        )
         tab_id = str(frame)
         self.sessions[tab_id] = app
         # Keep the colour attached to the session for its whole lifetime.  The
@@ -2665,6 +2741,8 @@ class TabbedSSHApp:
         self.tab_buttons[tab_id] = tab
         self.select_tab(tab_id)
         app._term_widget.focus_set()
+        if bookmark is not None:
+            app._connect_bookmark(bookmark)
         return "break"
 
     def _session_title_changed(self, app, title: str):
